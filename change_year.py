@@ -1,73 +1,63 @@
-from datetime import date, datetime
-import argparse
-from time import sleep
-import pytest
-import json
-import os
+from collections import defaultdict
+from datetime import datetime, timezone
 import sys
-import re
-from database import *
+
+from database import database
+from score_users import ScoreUsers
 
 
-def exec():
-    client = database().connect_db()
-    db = client["score"]
-    member_t = db["members"]
-    score = db["score"]
-    games = get_data_by_target_year(score)
-    average = {}
-    for game in games:
+def change_year(db, new_year):
+    users = ScoreUsers(db)
+    gross_by_user = defaultdict(list)
+    unresolved = set()
+    for game in get_data_by_target_year(db["score"], new_year):
         for score in game["scores"]:
-            if score["name"] not in average:
-                average[score["name"]] = []
-            average[score["name"]].append(score["gross"])
+            user = users.resolve(score)
+            if user is None:
+                unresolved.add(score.get("user_id")
+                               or score.get("name") or "(不明)")
+                continue
+            gross_by_user[str(user["_id"])].append(int(score["gross"]))
 
-    print(average)
-    hdcp = {}
-    for name in average.keys():
-        print(name, average[name], sum(average[name])/len(average[name]))
-        hdcp[name] = int((sum(average[name])/len(average[name])-72)*0.7)
+    for player in sorted(unresolved):
+        print(f"{player} is not found")
 
-    for name in hdcp.keys():
-        member = member_t.find_one({"name": name})
-        if member == None:
-            print(f"{name} is not found")
-        else:
-            new_hdcp = hdcp[name]
-            print(f"{name}: {member['hdcp']} -> NEW {new_hdcp}")
-            member_t.update_one(
-                {
-                    "_id": member["_id"],
-                },
-                {
-                    "$set": {
-                        "hdcp": new_hdcp
-                    }
-                }
-            )
+    now = datetime.now(timezone.utc)
+    for user_id, grosses in gross_by_user.items():
+        user = users.by_id[user_id]
+        average = sum(grosses) / len(grosses)
+        new_hdcp = int((average - 72) * 0.7)
+        print(f"{user['name']}: {user['hdcp']} -> NEW {new_hdcp}")
+        db["user"].update_one(
+            {"_id": user["_id"], "hdcp": {"$ne": new_hdcp}},
+            {"$set": {"hdcp": new_hdcp, "updated_at": now}},
+        )
 
 
-def get_data_by_target_year(score):
-    # TODO: 過去1年
-    # ./a.out 2026 -> 2025 の全データ対象
-    year = int(sys.argv[1])-1
+def get_data_by_target_year(score, new_year):
+    year = new_year - 1
     return score.find({
-        "date":
-        {
+        "date": {
             "$gte": datetime(year, 1, 1),
-            "$lt": datetime(year + 1, 1, 1)
+            "$lt": datetime(year + 1, 1, 1),
         }
     })
 
 
-if len(sys.argv) == 1:
-    print(f"Usage: {sys.argv[0]} newyear. exit.")
-    sys.exit()
+def main():
+    if len(sys.argv) == 1:
+        cmd = sys.argv[0]
+        print(f"Usage: {cmd} newyear. exit.")
+        print(f"昨年->新年の切り替え。参照するのは昨年の全データ")
+        return
 
-input(f"{sys.argv[1]} の年度切り替えです。OK? || ctrl-c")
-input(f"{sys.argv[1]} の年度切り替えです。OK? || ctrl-c")
-input(f"{sys.argv[1]} の年度切り替えです。OK? || ctrl-c")
-input(f"{sys.argv[1]} の年度切り替えです。OK? || ctrl-c")
-input(f"{sys.argv[1]} の年度切り替えです。OK? || ctrl-c")
+    new_year = int(sys.argv[1])
+    for _ in range(5):
+        input(f"{new_year} の年度切り替えです。OK? || ctrl-c")
 
-exec()
+    with database().connect_db() as client:
+        change_year(client["score"], new_year)
+
+
+if __name__ == "__main__":
+    main()
