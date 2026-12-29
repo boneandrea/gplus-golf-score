@@ -1,7 +1,9 @@
 from datetime import datetime, date
+from functools import cached_property
 import sys
 from util import *
 from database import *
+from score_users import ScoreUsers
 
 
 class total:
@@ -20,6 +22,10 @@ class total:
         default_query = self.default_query()
         default_query.update(query)
         return list(self.db.score.find(default_query))
+
+    @cached_property
+    def users(self):
+        return ScoreUsers(self.db)
 
     def default_query(self):
         year = date.today().year
@@ -95,7 +101,7 @@ class total:
 
     def sort_by_gross(self):
         bestscore = {"name": "", "gross": 300}
-        games = self.collect_score()
+        games = [self.users.add_display_names(game) for game in self.collect_score()]
         games = self.merge_games(games)
 
         # 個人抽出(for test)
@@ -232,15 +238,14 @@ class total:
 
     def add_hdcp(self, ranking):
         for player in ranking:
-            member_info = self.db["members"].find_one(
-                {"name": player["name"]})
+            member_info = self.users.by_name.get(player["name"])
             hdcp = 15 if member_info is None else member_info["hdcp"]
             player["hdcp"] = hdcp
 
         return ranking
 
     def count_prizes(self):
-        games = self.collect_score()
+        games = [self.users.add_display_names(game) for game in self.collect_score()]
         all_prize = {}
         all_prize = self.count_prize(games, "HOLEINONE", all_prize=all_prize)
         all_prize = self.count_prize(games, "ALBATROSS", all_prize=all_prize)
