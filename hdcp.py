@@ -1,7 +1,9 @@
-from datetime import datetime, date
+from datetime import datetime, date, timezone
+from functools import cached_property
 import sys
 from util import *
 from database import *
+from score_users import ScoreUsers, score_name_key
 
 
 class hdcp:
@@ -15,8 +17,12 @@ class hdcp:
         if self.verbose:
             print(*msg)
 
+    @cached_property
+    def users(self):
+        return ScoreUsers(self.db)
+
     def update_html(self, template):
-        members = sorted(list(self.db.members.find()),
+        members = sorted(self.users.by_id.values(),
                          key=lambda x: (x["hdcp"]))
         year = date.today().year
         result = template.render(
@@ -46,7 +52,7 @@ class hdcp:
         for member in candidates:
             average = self.calculate_average_for_member(member)
             hdcp = self.calc_hdcp(average)
-            hdcp_in_db = self.db.members.find_one({"name": member["name"]})
+            hdcp_in_db = self.users.by_name.get(score_name_key(member["name"]))
             member["hdcp"] = hdcp
             if hdcp_in_db == None:
                 self.create_new_member(member)
@@ -75,11 +81,14 @@ class hdcp:
         return average
 
     def create_new_member(self, member):
-        del (member["count"])
-        print("CREATE MEMBER:", member["name"])
-        member["updated"] = datetime.today()
-        # print(member)
-        self.db.members.insert_one(member)
+        name = score_name_key(member["name"])
+        now = datetime.now(timezone.utc)
+        print("CREATE MEMBER:", name)
+        self.db.user.update_one(
+            {"name": name},
+            {"$setOnInsert": {"hdcp": member["hdcp"], "created_at": now, "updated_at": now}},
+            upsert=True,
+        )
 
     def update_member(self, member, before):
         del (member["count"])
@@ -117,7 +126,7 @@ class hdcp:
     def collect_score(self, query={}):
         default_query = self.default_query()
         default_query.update(query)
-        return list(self.db.score.find(default_query))
+        return [self.users.add_display_names(game) for game in self.db.score.find(default_query)]
 
     def default_query(self):
         year = date.today().year
@@ -134,7 +143,8 @@ class hdcp:
         return self.count_games_by_player()
 
     def get_last_game(self):
-        return list(self.db.score.find().sort("date", -1).limit(1))[0]
+        game = self.db.score.find_one(sort=[("date", -1)])
+        return self.users.add_display_names(game)
 
     def find_members_last_game(self):
         last_game = self.get_last_game()
